@@ -11,6 +11,7 @@ find_package(Threads REQUIRED)
 add_library(qsim_core
     src/QSimRuntime.cpp
     src/StateVector.cpp
+    src/Gates.cpp    # <-- ADDED HERE (line 14)
 )
 
 target_include_directories(qsim_core
