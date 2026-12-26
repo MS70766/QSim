@@ -135,7 +135,7 @@ int main() {
         qsim::apply_x(single_ket, 0);
         const qsim::MeasurementResult det = qsim::measure_state(single_ket, 10000, 42, true);
         t.check("Pure |01> yields index 1 across 10,000 shots",
-                det.counts.size() == 1 && det.counts.count(1) == 10000);
+                det.counts.size() == 1 && det.counts.count(1) == 1 && det.counts.at(1) == 10000);
         t.check("include_timestamp=true populates ISO-8601 UTC timestamp",
                 det.measured_at_utc.size() == 20 && det.measured_at_utc.back() == 'Z');
     }
