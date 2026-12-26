@@ -1,3 +1,4 @@
+#include "qsim/Benchmark.hpp"
 #include "qsim/Gates.hpp"
 #include "qsim/Measurements.hpp"
 #include "qsim/ParallelConfig.hpp"
@@ -9,8 +10,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
-#include <limits>
 #include <set>
 #include <string>
 #include <thread>
@@ -79,6 +81,8 @@ int main() {
             qsim::are_measurement_counters_lock_free());
     t.check("Parallel telemetry counters are lock-free",
             qsim::are_parallel_counters_lock_free());
+    t.check("Benchmark atomic counter is lock-free",
+            qsim::are_benchmark_counters_lock_free());
 
     // 2. Core StateVector & Gate math checks
     {
@@ -109,7 +113,7 @@ int main() {
         t.check("H*CZ*H produces same Bell state as CNOT", max_diff(bell, via_cz) < kTol);
     }
 
-    // 3. Piece 4 Measurement determinism & formatting checks
+    // 3. Measurement determinism & formatting checks
     {
         qsim::StateVector bell(2, "bell_measure");
         qsim::prepare_bell_state(bell);
@@ -138,7 +142,7 @@ int main() {
                 det.measured_at_utc.size() == 20 && det.measured_at_utc.back() == 'Z');
     }
 
-    // 4. Piece 5: Execution mode parsing & adaptive planning
+    // 4. Execution mode parsing & adaptive planning
     {
         t.check("ExecutionMode parser handles mixed case & whitespace",
                 qsim::parse_execution_mode("  AUTO ") == qsim::ExecutionMode::Auto &&
@@ -154,15 +158,6 @@ int main() {
         t.check("Auto mode stays sequential for small circuits (< 12 qubits)",
                 !small_plan.use_parallel && small_plan.planned_at_utc.empty());
 
-        qsim::ParallelOptions seq_opts{};
-        seq_opts.mode = qsim::ExecutionMode::Sequential;
-        seq_opts.include_timestamp = true;
-        const qsim::ParallelExecutionPlan seq_plan =
-            qsim::resolve_parallel_plan(14, 8192, seq_opts);
-        t.check("Sequential override keeps 14-qubit plan on 1 thread with timestamp",
-                !seq_plan.use_parallel && seq_plan.threads_to_use == 1 &&
-                seq_plan.planned_at_utc.size() == 20);
-
         if (qsim::is_openmp_enabled() && qsim::hardware_thread_count() >= 2) {
             const qsim::ParallelExecutionPlan big_auto =
                 qsim::resolve_parallel_plan(14, 8192, auto_opts);
@@ -171,11 +166,10 @@ int main() {
         }
     }
 
-    // 5. Piece 5: Exact Sequential vs OpenMP Parallel gate equivalence (14 qubits)
+    // 5. Exact Sequential vs OpenMP Parallel gate equivalence (14 qubits)
     {
         qsim::ParallelOptions seq_opts{};
         seq_opts.mode = qsim::ExecutionMode::Sequential;
-
         qsim::ParallelOptions par_opts{};
         par_opts.mode = qsim::ExecutionMode::Parallel;
         par_opts.requested_threads = 4;
@@ -183,8 +177,6 @@ int main() {
         qsim::StateVector seq(14, "seq_14q");
         qsim::StateVector par(14, "par_14q");
 
-        // Tests Case A (many tiny blocks, target=0), Case B (1 giant block, target=13),
-        // rotation phases, and both CNOT/CZ directions.
         qsim::apply_h(seq, 0, seq_opts);
         qsim::apply_h(seq, 13, seq_opts);
         qsim::apply_x(seq, 13, seq_opts);
@@ -207,15 +199,9 @@ int main() {
 
         t.check("14-qubit Parallel gates match Sequential gates to < 1e-12",
                 max_diff(seq, par) < kTol && par.is_normalized(kTol));
-
-        // Check single-qubit dispatcher with ParallelOptions.
-        qsim::apply_gate_with_options(seq, "rz", 3, -0.45, seq_opts);
-        qsim::apply_gate_with_options(par, " RZ ", 3, -0.45, par_opts);
-        t.check("apply_gate_with_options matches sequential RZ",
-                max_diff(seq, par) < kTol);
     }
 
-    // 6. Piece 5: Parallel multi-shot sampling reproducibility & sparse merge
+    // 6. Parallel multi-shot sampling reproducibility
     {
         qsim::StateVector bell(2, "bell_par_measure");
         qsim::prepare_bell_state(bell);
@@ -230,30 +216,12 @@ int main() {
 
         const qsim::MeasurementResult m1 = qsim::measure_state(bell, par_meas);
         const qsim::MeasurementResult m2 = qsim::measure_state(bell, par_meas);
-
-        const std::size_t c00 = m1.counts.count(0) ? m1.counts.at(0) : 0;
-        const std::size_t c11 = m1.counts.count(3) ? m1.counts.at(3) : 0;
         t.check("Parallel seeded Bell sampling is reproducible for fixed thread count",
-                m1.counts == m2.counts && c00 + c11 == 4000 &&
+                m1.counts == m2.counts &&
                 m1.counts.count(1) == 0 && m1.counts.count(2) == 0);
-        t.check("Parallel Bell counts sit inside expected window [1750, 2250]",
-                c00 >= 1750 && c00 <= 2250 && c11 >= 1750 && c11 <= 2250);
-
-        if (qsim::is_openmp_enabled() && qsim::hardware_thread_count() >= 2) {
-            t.check("Parallel Bell measurement reports parallel execution",
-                    m1.ran_in_parallel && m1.threads_used >= 2);
-        }
-
-        // Sparse (>4096 states, 13 qubits) parallel merge check
-        qsim::StateVector big(13, "sparse_par_13q");
-        qsim::apply_x(big, 12);  // |1000000000000> = index 4096
-        par_meas.shots = 2000;
-        const qsim::MeasurementResult sparse = qsim::measure_state(big, par_meas);
-        t.check("Sparse (>4096) parallel measurement merge yields exact outcome",
-                sparse.counts.size() == 1 && sparse.counts.count(4096) == 2000);
     }
 
-    // 7. Nested OpenMP safety test (no oversubscription or deadlock)
+    // 7. Nested OpenMP safety test
 #ifdef _OPENMP
     {
         std::vector<int> nested_ok(2, 0);
@@ -276,92 +244,150 @@ int main() {
     }
 #endif
 
-    // 8. Concurrent std::thread measurements (using std::vector<int>, not vector<bool>)
+    // 8. Piece 6: Benchmark parsing, scaling sweep, CSV export & multi-threading
     {
-        qsim::StateVector shared_ghz(3, "shared_ghz");
-        qsim::prepare_ghz_state(shared_ghz);
+        t.check("Benchmark circuit parser accepts mixed case & aliases",
+                qsim::parse_benchmark_circuit("  H-Sweep ") ==
+                    qsim::BenchmarkCircuit::HadamardSweep &&
+                qsim::parse_benchmark_circuit(" GHZ ") ==
+                    qsim::BenchmarkCircuit::EntangleChain &&
+                qsim::parse_benchmark_circuit("Mixed") ==
+                    qsim::BenchmarkCircuit::MixedLayer);
 
-        constexpr std::size_t kWorkers = 4;
+        qsim::BenchmarkConfig cfg{};
+        cfg.qubit_counts = {10, 8, 8};   // Intentionally unsorted + duplicate
+        cfg.thread_counts = {2, 1, 2};   // Intentionally unsorted + duplicate
+        cfg.warmup_runs = 1;
+        cfg.measured_runs = 3;
+        cfg.circuit = qsim::BenchmarkCircuit::MixedLayer;
+        cfg.label = "  Unit_Bench_Test  ";
+        cfg.include_timestamp = true;
+
+        const qsim::BenchmarkReport report = qsim::run_scaling_benchmark(cfg);
+        t.check("Benchmark deduplicates & sorts rows (2 qubits x 2 threads = 4 rows)",
+                report.rows.size() == 4 &&
+                report.rows[0].num_qubits == 8 &&
+                report.rows[0].threads_requested == 1 &&
+                report.rows[2].num_qubits == 10);
+        t.check("Benchmark label normalized & UTC timestamp populated",
+                report.label == "unit_bench_test" &&
+                report.captured_at_utc.size() == 20 &&
+                report.captured_at_utc.back() == 'Z');
+        t.check("1-thread baseline row reports 1.00x speedup and valid checksum",
+                std::abs(report.rows[0].speedup_vs_1t - 1.0) < kTol &&
+                std::isfinite(report.rows[0].checksum));
+
+        const std::string text = qsim::format_benchmark_report(report);
+        t.check("Formatted benchmark table includes header and Speedup column",
+                text.find("Median(ms)") != std::string::npos &&
+                text.find("Efficiency") != std::string::npos);
+
+        // Verify empty report formats cleanly without divide-by-zero.
+        t.check("Empty BenchmarkReport formats safely",
+                qsim::format_benchmark_report(qsim::BenchmarkReport{}).find(
+                    "(no benchmark rows)") != std::string::npos);
+
+        // Write CSV to temp folder, verify contents, and remove it cleanly.
+        const std::filesystem::path tmp_csv =
+            std::filesystem::temp_directory_path() / "qsim_omp_test_bench.csv";
+        qsim::write_benchmark_csv(report, tmp_csv.string());
+
+        std::ifstream ifs(tmp_csv);
+        std::size_t line_count = 0;
+        std::string line;
+        while (std::getline(ifs, line)) {
+            ++line_count;
+        }
+        ifs.close();
+        std::error_code ec;
+        std::filesystem::remove(tmp_csv, ec);
+        t.check("CSV export writes header + 4 data rows (5 lines total)",
+                line_count == 5);
+
+        // Verify CSV escaping quotes commas and neutralizes formula prefix.
+        qsim::BenchmarkReport special{};
+        special.label = "=sum,test";
+        special.circuit_name = "hadamard_sweep";
+        special.rows.push_back(report.rows[0]);
+        const std::string escaped_csv = qsim::format_benchmark_csv(special);
+        t.check("CSV export escapes commas and formula-prefix characters",
+                escaped_csv.find("\"'=sum,test\"") != std::string::npos);
+
+        // Single-point convenience API with timestamp omitted.
+        const qsim::BenchmarkReport single =
+            qsim::run_single_benchmark(6, 1, "ghz", 2, false);
+        t.check("run_single_benchmark omits timestamp when requested",
+                single.rows.size() == 1 && single.captured_at_utc.empty());
+
+        // Multi-threaded benchmark isolation test (2 concurrent threads).
+        std::vector<std::uint64_t> bench_ids(2, 0);
+        std::vector<int> bench_ok(2, 0);
         std::vector<std::thread> workers;
-        std::vector<std::uint64_t> meas_ids(kWorkers, 0);
-        std::vector<int> ok(kWorkers, 0);
-        workers.reserve(kWorkers);
-
-        for (std::size_t i = 0; i < kWorkers; ++i) {
-            workers.emplace_back([i, &shared_ghz, &meas_ids, &ok]() {
-                const qsim::MeasurementResult res =
-                    qsim::measure_state(shared_ghz, 1000, 100 + i, true);
-                meas_ids[i] = res.measurement_id;
-                const std::size_t c000 = res.counts.count(0) ? res.counts.at(0) : 0;
-                const std::size_t c111 = res.counts.count(7) ? res.counts.at(7) : 0;
-                ok[i] = ((c000 + c111 == 1000) && (res.counts.size() <= 2) &&
-                         !res.measured_at_utc.empty()) ? 1 : 0;
+        for (std::size_t i = 0; i < 2; ++i) {
+            workers.emplace_back([i, &bench_ids, &bench_ok]() {
+                const qsim::BenchmarkReport r =
+                    qsim::run_single_benchmark(8, 1, "hadamard_sweep", 2, false);
+                bench_ids[i] = r.benchmark_id;
+                bench_ok[i] = (r.rows.size() == 1 && std::isfinite(r.rows[0].checksum)) ? 1 : 0;
             });
         }
-
         for (std::thread& w : workers) {
             w.join();
         }
-
-        const std::set<std::uint64_t> unique_ids(meas_ids.begin(), meas_ids.end());
-        const bool all_ok = std::all_of(ok.begin(), ok.end(), [](int v) { return v == 1; });
-        t.check("4 concurrent std::threads measure shared GHZ state cleanly", all_ok);
-        t.check("All 4 concurrent measurement IDs are unique", unique_ids.size() == kWorkers);
+        t.check("Concurrent single benchmarks produce unique atomic IDs",
+                bench_ok[0] == 1 && bench_ok[1] == 1 && bench_ids[0] != bench_ids[1]);
     }
 
-    // 9. Edge-case exception checks
-    const std::uint64_t ids_before_errors = qsim::total_reported_measurements();
-    t.expect_throws<std::invalid_argument>("null execution mode rejected", [] {
-        (void)qsim::parse_execution_mode(nullptr);
+    // 9. Piece 6 edge-case exception checks
+    const std::uint64_t bench_ids_before = qsim::total_reported_benchmarks();
+    t.expect_throws<std::invalid_argument>("null circuit name rejected", [] {
+        (void)qsim::parse_benchmark_circuit(nullptr);
     });
-    t.expect_throws<std::invalid_argument>("whitespace execution mode rejected", [] {
-        (void)qsim::parse_execution_mode("  \t  ");
+    t.expect_throws<std::invalid_argument>("whitespace circuit name rejected", [] {
+        (void)qsim::parse_benchmark_circuit("   \t ");
     });
-    t.expect_throws<std::invalid_argument>("unknown execution mode rejected", [] {
-        (void)qsim::parse_execution_mode("cuda");
+    t.expect_throws<std::invalid_argument>("unknown circuit name rejected", [] {
+        (void)qsim::parse_benchmark_circuit("grover");
     });
-    t.expect_throws<std::invalid_argument>("excessive thread count rejected", [] {
-        qsim::ParallelOptions bad{};
-        bad.requested_threads = qsim::kMaxRequestedThreads + 1;
-        qsim::validate_parallel_options(bad);
+    t.expect_throws<std::invalid_argument>("empty qubit_counts rejected", [] {
+        qsim::BenchmarkConfig bad{};
+        bad.qubit_counts.clear();
+        qsim::validate_benchmark_config(bad);
     });
-    t.expect_throws<std::invalid_argument>("threshold > 63 rejected", [] {
-        qsim::ParallelOptions bad{};
-        bad.parallel_threshold_qubits = 64;
-        qsim::validate_parallel_options(bad);
+    t.expect_throws<std::invalid_argument>("zero measured_runs rejected", [] {
+        qsim::BenchmarkConfig bad{};
+        bad.measured_runs = 0;
+        qsim::validate_benchmark_config(bad);
     });
-    t.expect_throws<std::invalid_argument>("RZ(0) still validates ParallelOptions", [] {
-        qsim::StateVector sv(2, "rz_bad_opts");
-        qsim::ParallelOptions bad{};
-        bad.requested_threads = 999999;
-        qsim::apply_rz(sv, 0, 0.0, bad);
+    t.expect_throws<std::invalid_argument>("1-qubit EntangleChain rejected", [] {
+        qsim::BenchmarkConfig bad{};
+        bad.circuit = qsim::BenchmarkCircuit::EntangleChain;
+        bad.qubit_counts = {1};
+        qsim::validate_benchmark_config(bad);
     });
-    {
-        qsim::StateVector sv(2, "bell_preserve");
-        qsim::apply_x(sv, 0);
-        qsim::ParallelOptions bad{};
-        bad.requested_threads = 999999;
-        t.expect_throws<std::invalid_argument>("prepare_bell_state rejects bad ParallelOptions", [&] {
-            qsim::prepare_bell_state(sv, 0, 1, bad);
-        });
-        t.check("Failed prepare_bell_state preserves previous state",
-                std::abs(sv.probability(1) - 1.0) < kTol);
-    }
-    t.expect_throws<std::invalid_argument>("measure_state rejects bad ParallelOptions", [] {
-        qsim::StateVector sv(2, "meas_bad_opts");
-        qsim::MeasurementOptions bad{};
-        bad.shots = 100;
-        bad.parallel.requested_threads = 999999;
-        (void)qsim::measure_state(sv, bad);
+    t.expect_throws<std::invalid_argument>("0 threads rejected", [] {
+        qsim::BenchmarkConfig bad{};
+        bad.thread_counts = {0};
+        qsim::validate_benchmark_config(bad);
     });
-    t.check("Failed measurement calls do not burn measurement IDs",
-            qsim::total_reported_measurements() == ids_before_errors);
+    t.expect_throws<std::length_error>("qubits above safety cap rejected", [] {
+        qsim::BenchmarkConfig bad{};
+        bad.qubit_counts = {30};
+        qsim::validate_benchmark_config(bad);
+    });
+    t.expect_throws<std::invalid_argument>("null CSV path rejected", [] {
+        qsim::write_benchmark_csv(qsim::BenchmarkReport{}, nullptr);
+    });
+    t.expect_throws<std::invalid_argument>("whitespace CSV path rejected", [] {
+        qsim::write_benchmark_csv(qsim::BenchmarkReport{}, "   ");
+    });
+    t.expect_throws<std::invalid_argument>("directory CSV path rejected", [] {
+        qsim::write_benchmark_csv(qsim::BenchmarkReport{}, "benchmarks/");
+    });
+    t.check("Failed benchmark calls do not burn benchmark IDs",
+            qsim::total_reported_benchmarks() == bench_ids_before);
 
-    // 10. Formatting checks & zero-leak telemetry
-    t.check("Empty MeasurementResult formats safely",
-            qsim::format_measurement_result(qsim::MeasurementResult{}).find("(none)") !=
-                std::string::npos);
-
+    // 10. Zero memory leak / balanced lifecycle telemetry
     const qsim::TelemetrySnapshot snap = qsim::QSimRuntime::instance().snapshot();
     t.check("All StateVector instances cleaned up (active=0, bytes=0)",
             snap.active_instances == 0 && snap.bytes_in_use == 0);

@@ -14,6 +14,7 @@ add_library(qsim_core
     src/Gates.cpp
     src/Measurements.cpp
     src/ParallelConfig.cpp
+    src/Benchmark.cpp
 )
 
 target_include_directories(qsim_core
