@@ -5,6 +5,8 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
+#include <exception>
 #include <iomanip>
 #include <limits>
 #include <new>
@@ -15,13 +17,8 @@
 namespace qsim {
 namespace {
 
-// Up to 2^12 = 4096 states (32 KiB histogram of size_t), count into a flat
-// contiguous vector so shots do direct array increments instead of tree lookups.
-// Above 4096 states, count directly into std::map to avoid huge zero-filled arrays.
 constexpr std::size_t kDenseHistogramMaxDim = 4096;
 
-// Function-local static atomic counter (C++11+ guarantees thread-safe one-time
-// initialization without a manual mutex). Starts at 1 so ID 0 means "unassigned".
 std::atomic<std::uint64_t>& measurement_id_counter() noexcept {
     static std::atomic<std::uint64_t> next_id{1};
     return next_id;
@@ -31,14 +28,11 @@ std::uint64_t allocate_measurement_id() noexcept {
     return measurement_id_counter().fetch_add(1, std::memory_order_relaxed);
 }
 
-// Separate atomic nonce used strictly for mixing unseeded entropy so two threads
-// calling unseeded measure_state() in the same nanosecond receive distinct seeds.
 std::atomic<std::uint64_t>& entropy_nonce_counter() noexcept {
     static std::atomic<std::uint64_t> nonce{1};
     return nonce;
 }
 
-// SplitMix64 mixing function: spreads entropy bits uniformly across all 64 bits.
 std::uint64_t mix_seed(std::uint64_t value) noexcept {
     value += 0x9E3779B97F4A7C15ULL;
     value = (value ^ (value >> 30U)) * 0xBF58476D1CE4E5B9ULL;
@@ -54,7 +48,6 @@ std::uint64_t generate_unseeded_entropy() noexcept {
         const std::uint64_t lo = static_cast<std::uint64_t>(rd());
         hw_bits = (hi << 32U) ^ lo;
     } catch (...) {
-        // Fallback smoothly to clock + atomic nonce if random_device is unavailable.
         hw_bits = 0;
     }
 
@@ -87,6 +80,33 @@ void validate_norm_tolerance(double tolerance) {
     }
 }
 
+// Samples 'shot_count' draws into a thread-private map using a thread-private RNG.
+void sample_into_map(
+    const std::vector<double>& cdf,
+    std::size_t dim,
+    std::size_t shot_count,
+    std::uint64_t seed,
+    std::map<std::size_t, std::size_t>& out_counts) {
+    std::mt19937_64 local_rng(seed);
+    if (dim <= kDenseHistogramMaxDim) {
+        // Dense L1/L2-friendly histogram avoids tree lookups during hot sampling.
+        std::vector<std::size_t> local_hist(dim, 0);
+        for (std::size_t s = 0; s < shot_count; ++s) {
+            ++local_hist[sample_index_from_cdf(cdf, local_rng)];
+        }
+        for (std::size_t idx = 0; idx < dim; ++idx) {
+            if (local_hist[idx] > 0) {
+                out_counts.emplace(idx, local_hist[idx]);
+            }
+        }
+    } else {
+        // Sparse map path avoids allocating multi-MiB zero-filled histograms.
+        for (std::size_t s = 0; s < shot_count; ++s) {
+            ++out_counts[sample_index_from_cdf(cdf, local_rng)];
+        }
+    }
+}
+
 }  // namespace
 
 std::vector<double> build_cdf(const StateVector& state, double norm_tolerance) {
@@ -99,7 +119,6 @@ std::vector<double> build_cdf(const StateVector& state, double norm_tolerance) {
     const std::size_t dim = state.size();
     const Complex* data = state.raw_data();
 
-    // Allocate CDF once; wrap OOM cleanly with human-readable byte size.
     std::vector<double> cdf;
     try {
         cdf.assign(dim, 0.0);
@@ -112,7 +131,6 @@ std::vector<double> build_cdf(const StateVector& state, double norm_tolerance) {
             QSimRuntime::format_bytes(bytes) + ").");
     }
 
-    // Step 1: Accumulate probabilities using std::norm() (skips std::sqrt).
     double running_sum = 0.0;
     std::size_t last_nonzero = 0;
     bool found_nonzero = false;
@@ -133,7 +151,6 @@ std::vector<double> build_cdf(const StateVector& state, double norm_tolerance) {
         }
     }
 
-    // Step 2: Confirm state is non-zero and normalized within tolerance.
     if (!found_nonzero || !std::isfinite(running_sum) || running_sum <= 0.0) {
         QSimRuntime::instance().record_validation_error();
         throw std::domain_error("Cannot measure a zero or non-finite state vector.");
@@ -148,7 +165,6 @@ std::vector<double> build_cdf(const StateVector& state, double norm_tolerance) {
         throw std::domain_error(msg.str());
     }
 
-    // Step 3: Rescale once via reciprocal multiply if slightly off from 1.0.
     if (running_sum != 1.0) {
         const double inv_sum = 1.0 / running_sum;
         for (std::size_t i = 0; i < last_nonzero; ++i) {
@@ -156,9 +172,6 @@ std::vector<double> build_cdf(const StateVector& state, double norm_tolerance) {
         }
     }
 
-    // Step 4: Pin the tail from last_nonzero through dim - 1 to exact 1.0 so:
-    // - floating-point drift never drops below 1.0 at the end, and
-    // - trailing 0%-probability states stay flat and cannot be selected.
     for (std::size_t i = last_nonzero; i < dim; ++i) {
         cdf[i] = 1.0;
     }
@@ -177,15 +190,11 @@ std::size_t sample_index_from_cdf(
     std::uniform_real_distribution<double> dist(0.0, 1.0);
     const double u = dist(rng);
 
-    // std::upper_bound finds the FIRST entry strictly greater than u.
-    // This naturally skips leading/interior 0%-probability flat segments.
     const auto it = std::upper_bound(cdf.begin(), cdf.end(), u);
     if (it != cdf.end()) {
         return static_cast<std::size_t>(it - cdf.begin());
     }
 
-    // Rare defensive fallback (e.g., if a library implementation ever yields u == 1.0):
-    // walk back past trailing flat 1.0 slots to land on the last non-zero state.
     std::size_t idx = cdf.size() - 1;
     while (idx > 0 && cdf[idx - 1] >= cdf[idx]) {
         --idx;
@@ -196,39 +205,75 @@ std::size_t sample_index_from_cdf(
 MeasurementResult measure_state(
     const StateVector& state,
     const MeasurementOptions& options) {
-    // Validate inputs FIRST before allocating CDF or burning a measurement ID.
+    // Validate ALL inputs first so failures never burn a measurement ID.
     validate_shot_count(options.shots);
+    validate_parallel_options(options.parallel);
     const std::vector<double> cdf = build_cdf(state, options.norm_tolerance);
 
-    // Stack-local RNG: completely isolated per call (no shared state, no locks).
     const std::uint64_t seed_to_use =
         options.use_seed ? options.seed : generate_unseeded_entropy();
-    std::mt19937_64 rng(seed_to_use);
-
-    MeasurementResult result{};
     const std::size_t dim = state.size();
 
-    if (dim <= kDenseHistogramMaxDim) {
-        // Fast L1/L2-friendly dense counting path for <= 12 qubits.
-        std::vector<std::size_t> histogram(dim, 0);
-        for (std::size_t shot = 0; shot < options.shots; ++shot) {
-            const std::size_t outcome = sample_index_from_cdf(cdf, rng);
-            ++histogram[outcome];
-        }
-        for (std::size_t idx = 0; idx < dim; ++idx) {
-            if (histogram[idx] > 0) {
-                result.counts.emplace(idx, histogram[idx]);
+    const ParallelExecutionPlan plan =
+        resolve_shot_parallel_plan(
+            options.shots, kDefaultParallelShotThreshold, options.parallel);
+
+    MeasurementResult result{};
+
+    if (!plan.use_parallel) {
+        sample_into_map(cdf, dim, options.shots, seed_to_use, result.counts);
+        result.threads_used = 1;
+        result.ran_in_parallel = false;
+    } else {
+        const std::size_t num_workers = plan.threads_to_use;
+        const int omp_threads = static_cast<int>(num_workers);
+        const std::ptrdiff_t n_workers = static_cast<std::ptrdiff_t>(num_workers);
+
+        // One isolated output map and error slot per worker (no locks, no false sharing).
+        std::vector<std::map<std::size_t, std::size_t>> worker_counts(num_workers);
+        std::vector<std::exception_ptr> worker_errors(num_workers);
+
+        // Using 'omp parallel for' across [0, num_workers) guarantees every partition
+        // runs even if the runtime grants fewer OS threads than requested.
+        #pragma omp parallel for schedule(static) num_threads(omp_threads)
+        for (std::ptrdiff_t w = 0; w < n_workers; ++w) {
+            const std::size_t w_idx = static_cast<std::size_t>(w);
+            try {
+                const std::size_t base_shots = options.shots / num_workers;
+                const std::size_t remainder = options.shots % num_workers;
+                const std::size_t my_shots = base_shots + (w_idx < remainder ? 1U : 0U);
+
+                // Deterministic per-worker seed derived from base seed and worker index.
+                const std::uint64_t worker_seed =
+                    mix_seed(seed_to_use ^ mix_seed(static_cast<std::uint64_t>(w_idx) + 1ULL));
+
+                std::map<std::size_t, std::size_t> local_counts;
+                sample_into_map(cdf, dim, my_shots, worker_seed, local_counts);
+                worker_counts[w_idx] = std::move(local_counts);
+            } catch (...) {
+                // Capture safely so exceptions do not escape the OpenMP region.
+                worker_errors[w_idx] = std::current_exception();
             }
         }
-    } else {
-        // Sparse map path for large states (> 12 qubits) to avoid multi-MiB histograms.
-        for (std::size_t shot = 0; shot < options.shots; ++shot) {
-            const std::size_t outcome = sample_index_from_cdf(cdf, rng);
-            ++result.counts[outcome];
+
+        // Rethrow any captured worker exception cleanly on the primary thread.
+        for (const std::exception_ptr& err : worker_errors) {
+            if (err) {
+                std::rethrow_exception(err);
+            }
         }
+
+        // Merge private worker tallies sequentially once the parallel team joins.
+        for (const auto& local_map : worker_counts) {
+            for (const auto& kv : local_map) {
+                result.counts[kv.first] += kv.second;
+            }
+        }
+
+        result.threads_used = num_workers;
+        result.ran_in_parallel = true;
     }
 
-    // Assign ID and optional timestamp strictly AFTER sampling succeeds.
     result.measurement_id = allocate_measurement_id();
     result.shots = options.shots;
     result.num_qubits = state.num_qubits();
@@ -300,7 +345,6 @@ MeasurementFormat parse_measurement_format(const char* raw_name) {
 MeasurementFormat parse_measurement_format(std::string_view raw_name) {
     std::string normalized;
     try {
-        // Reuses QSimRuntime singleton validation (trims, collapses spaces, lowercases).
         normalized = QSimRuntime::validate_and_normalize_label(raw_name, 32);
     } catch (const std::invalid_argument& ex) {
         throw std::invalid_argument(
@@ -342,7 +386,6 @@ std::string format_outcome_label(
     std::size_t basis_index,
     std::size_t num_qubits,
     MeasurementFormat format) {
-    // Reuses StateVector's validated big-endian ket formatter ("|01>").
     const std::string ket = StateVector::format_basis_state(basis_index, num_qubits);
     switch (format) {
         case MeasurementFormat::Ket:
@@ -360,7 +403,6 @@ std::string format_measurement_result(
     const MeasurementResult& result,
     MeasurementFormat format,
     std::size_t max_outcomes_to_show) {
-    // Validate format value up front.
     (void)format_outcome_label(0, 1, format);
 
     std::ostringstream out;
@@ -370,6 +412,10 @@ std::string format_measurement_result(
         << (result.state_label.empty() ? "(unnamed)" : result.state_label) << '\n'
         << "  Qubits         : " << result.num_qubits << '\n'
         << "  Shots          : " << result.shots << '\n'
+        << "  Execution      : "
+        << (result.ran_in_parallel ? "parallel" : "sequential")
+        << " (" << result.threads_used
+        << (result.threads_used == 1 ? " thread)\n" : " threads)\n")
         << "  Seed           : " << result.seed_used
         << (result.deterministic_seed ? " (deterministic)" : " (random)") << '\n'
         << "  Format         : " << measurement_format_to_string(format) << '\n'
@@ -385,7 +431,6 @@ std::string format_measurement_result(
         return out.str();
     }
 
-    // Sort a local copy by count descending, tie-breaking by basis index ascending.
     std::vector<std::pair<std::size_t, std::size_t>> ranked(
         result.counts.begin(), result.counts.end());
     std::sort(

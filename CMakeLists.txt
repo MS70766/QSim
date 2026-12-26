@@ -13,6 +13,7 @@ add_library(qsim_core
     src/StateVector.cpp
     src/Gates.cpp
     src/Measurements.cpp
+    src/ParallelConfig.cpp
 )
 
 target_include_directories(qsim_core
@@ -34,7 +35,6 @@ add_executable(qsim-omp
 target_compile_options(qsim-omp PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(qsim-omp PRIVATE qsim_core)
 
-# Automated unit test target wired into CTest (zero external downloads).
 enable_testing()
 add_executable(qsim_tests
     tests/test_simulator.cpp
