@@ -7,6 +7,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <complex>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -14,13 +15,10 @@
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
-#include <utility>
 
 namespace qsim {
 namespace {
 
-// Function-local static atomic counter (C++11+ thread-safe initialization
-// without requiring a manual mutex lock). Starts at 1 so ID 0 means unassigned.
 std::atomic<std::uint64_t>& benchmark_id_counter() noexcept {
     static std::atomic<std::uint64_t> next_id{1};
     return next_id;
@@ -33,7 +31,6 @@ std::uint64_t allocate_benchmark_id() noexcept {
 // Volatile sink prevents aggressive -O3 dead-code elimination of benchmark loops.
 volatile double g_checksum_sink = 0.0;
 
-// Builds a sanitized, trimmed file path and rejects null/empty/whitespace/control chars.
 std::filesystem::path validate_output_path(std::string_view raw_path) {
     if (raw_path.data() == nullptr || raw_path.empty()) {
         QSimRuntime::instance().record_validation_error();
@@ -82,7 +79,6 @@ std::filesystem::path validate_output_path(std::string_view raw_path) {
     return path;
 }
 
-// RFC 4180 CSV escaping plus spreadsheet formula-prefix neutralization.
 std::string csv_escape(const std::string& raw_value) {
     std::string safe = raw_value;
     if (!safe.empty()) {
@@ -127,7 +123,6 @@ double compute_median(std::vector<double>& samples) {
     return 0.5 * (samples[mid - 1] + samples[mid]);
 }
 
-// Fast O(1) 3-point checksum sampled strictly AFTER stopping the timer.
 double sample_state_checksum(const StateVector& state) noexcept {
     const std::size_t dim = state.size();
     if (dim == 0) {
@@ -172,7 +167,6 @@ void execute_benchmark_circuit(
     throw std::invalid_argument("Unsupported BenchmarkCircuit value.");
 }
 
-// Returns sorted, deduplicated copy of an unsigned vector.
 std::vector<std::size_t> sort_and_unique(const std::vector<std::size_t>& values) {
     std::vector<std::size_t> sorted = values;
     std::sort(sorted.begin(), sorted.end());
@@ -200,7 +194,6 @@ std::vector<std::size_t> default_benchmark_threads() {
 }
 
 void validate_benchmark_config(const BenchmarkConfig& config) {
-    // Reuses QSimRuntime normalization (trims spaces, checks control chars, lowercases).
     (void)QSimRuntime::validate_and_normalize_label(config.label);
 
     if (config.circuit != BenchmarkCircuit::HadamardSweep &&
@@ -317,7 +310,6 @@ const char* benchmark_circuit_to_string(BenchmarkCircuit circuit) noexcept {
 }
 
 BenchmarkReport run_scaling_benchmark(const BenchmarkConfig& config) {
-    // Validate everything BEFORE allocating StateVectors or burning a benchmark ID.
     validate_benchmark_config(config);
 
     const std::string normalized_label =
@@ -340,8 +332,6 @@ BenchmarkReport run_scaling_benchmark(const BenchmarkConfig& config) {
     samples_ms.reserve(config.measured_runs);
 
     for (std::size_t q : qubits) {
-        // Allocate ONE StateVector per qubit size so allocation latency stays
-        // outside the timed gate loops.
         StateVector state(
             q, "bench_" + std::to_string(q) + "q", config.max_allowed_qubits);
         const std::size_t dim = state.size();
@@ -352,8 +342,8 @@ BenchmarkReport run_scaling_benchmark(const BenchmarkConfig& config) {
 
         for (std::size_t requested_t : threads) {
             ParallelOptions opts{};
-            opts.include_timestamp = false;  // Keep clock syscalls out of timed loops.
-            opts.parallel_threshold_qubits = 0;  // Explicit sweep tests every size directly.
+            opts.include_timestamp = false;
+            opts.parallel_threshold_qubits = 0;
 
             std::size_t effective_t = 1;
             bool ran_parallel = false;
@@ -370,14 +360,12 @@ BenchmarkReport run_scaling_benchmark(const BenchmarkConfig& config) {
                 ran_parallel = (effective_t >= 2);
             }
 
-            // Warmup runs prime CPU frequency scaling and caches without recording time.
             for (std::size_t w = 0; w < config.warmup_runs; ++w) {
                 state.reset();
                 execute_benchmark_circuit(state, config.circuit, opts);
                 g_checksum_sink = sample_state_checksum(state);
             }
 
-            // Measured runs use monotonic steady_clock (immune to wall-clock jumps).
             samples_ms.clear();
             double last_checksum = 0.0;
             for (std::size_t r = 0; r < config.measured_runs; ++r) {
@@ -417,7 +405,6 @@ BenchmarkReport run_scaling_benchmark(const BenchmarkConfig& config) {
             report.rows.push_back(row);
         }
 
-        // Compute strong-scaling speedup (S = T1 / Tp) and efficiency (E = S / p).
         if (baseline_1t_ms > 0.0) {
             for (std::size_t idx = first_row_for_q; idx < report.rows.size(); ++idx) {
                 BenchmarkRow& row = report.rows[idx];
@@ -430,7 +417,6 @@ BenchmarkReport run_scaling_benchmark(const BenchmarkConfig& config) {
         }
     }
 
-    // Assign atomic ID and optional timestamp strictly AFTER the sweep succeeds.
     report.benchmark_id = allocate_benchmark_id();
     if (config.include_timestamp) {
         report.captured_at_utc = QSimRuntime::current_utc_timestamp();
@@ -461,14 +447,11 @@ BenchmarkReport run_single_benchmark(
     const char* circuit_name,
     std::size_t measured_runs,
     bool include_timestamp) {
+    const BenchmarkCircuit circuit = parse_benchmark_circuit(circuit_name);
     return run_single_benchmark(
         num_qubits,
         threads,
-        std::string_view(parse_benchmark_circuit(circuit_name) ==
-                                 BenchmarkCircuit::HadamardSweep
-                             ? "hadamard_sweep"
-                             : benchmark_circuit_to_string(
-                                   parse_benchmark_circuit(circuit_name))),
+        std::string_view(benchmark_circuit_to_string(circuit)),
         measured_runs,
         include_timestamp);
 }
@@ -588,7 +571,8 @@ void write_benchmark_csv(const BenchmarkReport& report, const char* file_path) {
 void write_benchmark_csv(const BenchmarkReport& report, std::string_view file_path) {
     const std::filesystem::path target_path = validate_output_path(file_path);
 
-    if (std::filesystem::is_directory(target_path)) {
+    std::error_code dir_ec;
+    if (std::filesystem::is_directory(target_path, dir_ec)) {
         QSimRuntime::instance().record_validation_error();
         throw std::invalid_argument(
             "Output CSV file path points to an existing directory: " +

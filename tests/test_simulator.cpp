@@ -13,10 +13,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <set>
 #include <string>
 #include <thread>
-#include <utility>
 #include <vector>
 
 #ifdef _OPENMP
@@ -255,8 +253,8 @@ int main() {
                     qsim::BenchmarkCircuit::MixedLayer);
 
         qsim::BenchmarkConfig cfg{};
-        cfg.qubit_counts = {10, 8, 8};   // Intentionally unsorted + duplicate
-        cfg.thread_counts = {2, 1, 2};   // Intentionally unsorted + duplicate
+        cfg.qubit_counts = {10, 8, 8};
+        cfg.thread_counts = {2, 1, 2};
         cfg.warmup_runs = 1;
         cfg.measured_runs = 3;
         cfg.circuit = qsim::BenchmarkCircuit::MixedLayer;
@@ -282,12 +280,10 @@ int main() {
                 text.find("Median(ms)") != std::string::npos &&
                 text.find("Efficiency") != std::string::npos);
 
-        // Verify empty report formats cleanly without divide-by-zero.
         t.check("Empty BenchmarkReport formats safely",
                 qsim::format_benchmark_report(qsim::BenchmarkReport{}).find(
                     "(no benchmark rows)") != std::string::npos);
 
-        // Write CSV to temp folder, verify contents, and remove it cleanly.
         const std::filesystem::path tmp_csv =
             std::filesystem::temp_directory_path() / "qsim_omp_test_bench.csv";
         qsim::write_benchmark_csv(report, tmp_csv.string());
@@ -304,7 +300,6 @@ int main() {
         t.check("CSV export writes header + 4 data rows (5 lines total)",
                 line_count == 5);
 
-        // Verify CSV escaping quotes commas and neutralizes formula prefix.
         qsim::BenchmarkReport special{};
         special.label = "=sum,test";
         special.circuit_name = "hadamard_sweep";
@@ -313,13 +308,11 @@ int main() {
         t.check("CSV export escapes commas and formula-prefix characters",
                 escaped_csv.find("\"'=sum,test\"") != std::string::npos);
 
-        // Single-point convenience API with timestamp omitted.
         const qsim::BenchmarkReport single =
             qsim::run_single_benchmark(6, 1, "ghz", 2, false);
         t.check("run_single_benchmark omits timestamp when requested",
                 single.rows.size() == 1 && single.captured_at_utc.empty());
 
-        // Multi-threaded benchmark isolation test (2 concurrent threads).
         std::vector<std::uint64_t> bench_ids(2, 0);
         std::vector<int> bench_ok(2, 0);
         std::vector<std::thread> workers;
