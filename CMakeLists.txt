@@ -11,7 +11,8 @@ find_package(Threads REQUIRED)
 add_library(qsim_core
     src/QSimRuntime.cpp
     src/StateVector.cpp
-    src/Gates.cpp    # <-- ADDED HERE (line 14)
+    src/Gates.cpp
+    src/Measurements.cpp
 )
 
 target_include_directories(qsim_core
@@ -32,3 +33,12 @@ add_executable(qsim-omp
 
 target_compile_options(qsim-omp PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(qsim-omp PRIVATE qsim_core)
+
+# Automated unit test target wired into CTest (zero external downloads).
+enable_testing()
+add_executable(qsim_tests
+    tests/test_simulator.cpp
+)
+target_compile_options(qsim_tests PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(qsim_tests PRIVATE qsim_core)
+add_test(NAME qsim_unit_tests COMMAND qsim_tests)
