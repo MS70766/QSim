@@ -142,4 +142,4 @@ Measured on a 16-hardware-thread Windows host compiled with MSYS2 UCRT64 `g++ 16
 
 ## Repository
 
-Source repository: `https://github.com/MS70766/QSim`
+Source repository: [MS70766/QSim on GitHub](https://github.com/MS70766/QSim) | Releases/Tags: [v1.0.0](https://github.com/MS70766/QSim/tags)

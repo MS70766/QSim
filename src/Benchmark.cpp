@@ -29,7 +29,7 @@ std::uint64_t allocate_benchmark_id() noexcept {
 }
 
 // Volatile sink prevents aggressive -O3 dead-code elimination of benchmark loops.
-volatile double g_checksum_sink = 0.0;
+thread_local volatile double g_checksum_sink = 0.0;
 
 std::filesystem::path validate_output_path(std::string_view raw_path) {
     if (raw_path.data() == nullptr || raw_path.empty()) {
