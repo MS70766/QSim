@@ -152,7 +152,7 @@ int main() {
         auto_opts.mode = qsim::ExecutionMode::Auto;
         auto_opts.include_timestamp = false;
         const qsim::ParallelExecutionPlan small_plan =
-            qsim::resolve_parallel_plan(18, 131072, auto_opts);
+            qsim::resolve_parallel_plan(14, 8192, auto_opts);
         t.check("Auto mode stays sequential below tuned threshold (< 18 qubits)",
                 !small_plan.use_parallel && small_plan.planned_at_utc.empty());
 

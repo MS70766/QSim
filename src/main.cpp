@@ -9,11 +9,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace {
@@ -35,6 +37,17 @@ struct CliOptions {
     bool write_csv{true};
     std::string csv_path{"benchmarks/results.csv"};
     bool include_timestamp{true};
+
+    bool saw_shots{false};
+    bool saw_seed{false};
+    bool saw_format{false};
+    bool saw_exec{false};
+    bool saw_circuit{false};
+    bool saw_warmups{false};
+    bool saw_runs{false};
+    bool saw_max_qubits{false};
+    bool saw_csv{false};
+    bool saw_no_csv{false};
 };
 
 std::string trim_ascii(std::string_view raw) {
@@ -132,6 +145,90 @@ std::vector<std::size_t> parse_size_list(std::string_view raw, const char* optio
     return values;
 }
 
+void validate_csv_path_early(std::string_view raw_path) {
+    if (raw_path.empty()) {
+        throw std::invalid_argument("Output CSV file path cannot be empty.");
+    }
+    std::size_t start = 0;
+    while (start < raw_path.size() &&
+           std::isspace(static_cast<unsigned char>(raw_path[start])) != 0) {
+        ++start;
+    }
+    if (start == raw_path.size()) {
+        throw std::invalid_argument("Output CSV file path cannot be only whitespace.");
+    }
+    std::size_t end = raw_path.size();
+    while (end > start &&
+           std::isspace(static_cast<unsigned char>(raw_path[end - 1])) != 0) {
+        --end;
+    }
+    std::string cleaned;
+    cleaned.reserve(end - start);
+    for (std::size_t i = start; i < end; ++i) {
+        const unsigned char ch = static_cast<unsigned char>(raw_path[i]);
+        if (ch < 32U || ch == 127U) {
+            throw std::invalid_argument(
+                "Output CSV file path cannot contain control characters.");
+        }
+        cleaned.push_back(static_cast<char>(ch));
+    }
+    if (cleaned.back() == '/' || cleaned.back() == '\\') {
+        throw std::invalid_argument(
+            "Output CSV file path must name a file, not a directory.");
+    }
+    const std::filesystem::path target_path(cleaned);
+    if (target_path.filename().empty()) {
+        throw std::invalid_argument("Output CSV file path is missing a filename.");
+    }
+    std::error_code dir_ec;
+    if (std::filesystem::is_directory(target_path, dir_ec)) {
+        throw std::invalid_argument(
+            "Output CSV file path points to an existing directory: " +
+            target_path.string());
+    }
+}
+
+void validate_mode_flag_compatibility(const CliOptions& opts) {
+    if (opts.mode == "bench") {
+        if (opts.saw_shots) {
+            throw std::invalid_argument(
+                "Option '--shots' is only valid in bell or ghz mode.");
+        }
+        if (opts.saw_seed) {
+            throw std::invalid_argument(
+                "Option '--seed' is only valid in bell or ghz mode.");
+        }
+        if (opts.saw_format) {
+            throw std::invalid_argument(
+                "Option '--format' is only valid in bell or ghz mode.");
+        }
+        if (opts.saw_exec) {
+            throw std::invalid_argument(
+                "Option '--exec' is only valid in bell or ghz mode.");
+        }
+        return;
+    }
+
+    if (opts.saw_circuit) {
+        throw std::invalid_argument("Option '--circuit' is only valid in bench mode.");
+    }
+    if (opts.saw_warmups) {
+        throw std::invalid_argument("Option '--warmups' is only valid in bench mode.");
+    }
+    if (opts.saw_runs) {
+        throw std::invalid_argument("Option '--runs' is only valid in bench mode.");
+    }
+    if (opts.saw_max_qubits) {
+        throw std::invalid_argument("Option '--max-qubits' is only valid in bench mode.");
+    }
+    if (opts.saw_csv) {
+        throw std::invalid_argument("Option '--csv' is only valid in bench mode.");
+    }
+    if (opts.saw_no_csv) {
+        throw std::invalid_argument("Option '--no-csv' is only valid in bench mode.");
+    }
+}
+
 CliOptions parse_cli(int argc, char* argv[]) {
     CliOptions opts{};
 
@@ -169,47 +266,61 @@ CliOptions parse_cli(int argc, char* argv[]) {
             continue;
         }
         if (flag == "--shots") {
+            opts.saw_shots = true;
             opts.shots = parse_size_strict(require_value(argc, argv, i, flag), "--shots");
+            if (opts.shots == 0 || opts.shots > qsim::kMaxMeasurementShots) {
+                throw std::invalid_argument(
+                    "Shot count must be between 1 and " +
+                    std::to_string(qsim::kMaxMeasurementShots) + ".");
+            }
             continue;
         }
         if (flag == "--seed") {
+            opts.saw_seed = true;
             opts.use_seed = true;
             opts.seed = parse_uint64_strict(require_value(argc, argv, i, flag), "--seed");
             continue;
         }
         if (flag == "--format") {
+            opts.saw_format = true;
             opts.format = qsim::parse_measurement_format(require_value(argc, argv, i, flag));
             continue;
         }
         if (flag == "--exec") {
+            opts.saw_exec = true;
             opts.exec_mode = qsim::parse_execution_mode(require_value(argc, argv, i, flag));
             continue;
         }
         if (flag == "--circuit") {
+            opts.saw_circuit = true;
             opts.circuit = qsim::parse_benchmark_circuit(require_value(argc, argv, i, flag));
             continue;
         }
         if (flag == "--warmups") {
+            opts.saw_warmups = true;
             opts.warmups = parse_size_strict(require_value(argc, argv, i, flag), "--warmups");
             continue;
         }
         if (flag == "--runs") {
+            opts.saw_runs = true;
             opts.runs = parse_size_strict(require_value(argc, argv, i, flag), "--runs");
             continue;
         }
         if (flag == "--max-qubits") {
+            opts.saw_max_qubits = true;
             opts.max_qubits = parse_size_strict(require_value(argc, argv, i, flag), "--max-qubits");
             continue;
         }
         if (flag == "--csv") {
+            opts.saw_csv = true;
             opts.write_csv = true;
-            opts.csv_path = trim_ascii(require_value(argc, argv, i, flag));
-            if (opts.csv_path.empty()) {
-                throw std::invalid_argument("Value for '--csv' cannot be empty or whitespace.");
-            }
+            const std::string_view raw_csv = require_value(argc, argv, i, flag);
+            validate_csv_path_early(raw_csv);
+            opts.csv_path = trim_ascii(raw_csv);
             continue;
         }
         if (flag == "--no-csv") {
+            opts.saw_no_csv = true;
             opts.write_csv = false;
             continue;
         }
@@ -222,6 +333,7 @@ CliOptions parse_cli(int argc, char* argv[]) {
             "Unknown option '" + raw_arg + "'. Run with --help for usage.");
     }
 
+    validate_mode_flag_compatibility(opts);
     return opts;
 }
 
@@ -315,17 +427,24 @@ int main(int argc, char* argv[]) {
             meas_opts.format = opts.format;
             meas_opts.parallel = par_opts;
 
-            qsim::StateVector sv(n, "cli_" + opts.mode);
-            if (opts.mode == "bell") {
-                qsim::prepare_bell_state(sv, 0, 1, par_opts);
-            } else {
-                qsim::prepare_ghz_state(sv, par_opts);
+            qsim::MeasurementResult res{};
+            {
+                qsim::StateVector sv(n, "cli_" + opts.mode);
+                if (opts.mode == "bell") {
+                    qsim::prepare_bell_state(sv, 0, 1, par_opts);
+                } else {
+                    qsim::prepare_ghz_state(sv, par_opts);
+                }
+                res = qsim::measure_state(sv, meas_opts);
             }
 
-            const qsim::MeasurementResult res = qsim::measure_state(sv, meas_opts);
             std::cout << qsim::format_measurement_result(res, opts.format, 16) << '\n';
             print_telemetry(opts.include_timestamp);
             return 0;
+        }
+
+        if (opts.write_csv) {
+            validate_csv_path_early(opts.csv_path);
         }
 
         qsim::BenchmarkConfig cfg{};
