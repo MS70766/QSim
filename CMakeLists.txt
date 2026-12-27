@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(QSimOMP VERSION 0.1.0 LANGUAGES CXX)
+project(QSimOMP VERSION 1.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,4 +42,8 @@ add_executable(qsim_tests
 )
 target_compile_options(qsim_tests PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(qsim_tests PRIVATE qsim_core)
+
 add_test(NAME qsim_unit_tests COMMAND qsim_tests)
+add_test(NAME qsim_cli_help COMMAND qsim-omp --help)
+add_test(NAME qsim_cli_bell COMMAND qsim-omp --mode bell --shots 1000 --seed 42 --no-timestamp)
+add_test(NAME qsim_cli_ghz COMMAND qsim-omp --mode ghz --qubits 4 --shots 1000 --seed 42 --format 0b)

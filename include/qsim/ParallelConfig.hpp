@@ -19,7 +19,7 @@ inline constexpr std::size_t kMaxRequestedThreads = 1024;
 
 // Default qubit threshold where Auto mode turns on OpenMP for gate kernels.
 // Below 12 qubits (< 4096 amplitudes), thread-launch latency often exceeds compute time.
-inline constexpr std::size_t kDefaultParallelThresholdQubits = 12;
+inline constexpr std::size_t kDefaultParallelThresholdQubits = 18;
 
 // Default shot count threshold where Auto mode turns on OpenMP for measurement sampling.
 inline constexpr std::size_t kDefaultParallelShotThreshold = 10000ULL;

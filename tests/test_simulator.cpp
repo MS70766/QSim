@@ -152,14 +152,14 @@ int main() {
         auto_opts.mode = qsim::ExecutionMode::Auto;
         auto_opts.include_timestamp = false;
         const qsim::ParallelExecutionPlan small_plan =
-            qsim::resolve_parallel_plan(3, 4, auto_opts);
-        t.check("Auto mode stays sequential for small circuits (< 12 qubits)",
+            qsim::resolve_parallel_plan(18, 131072, auto_opts);
+        t.check("Auto mode stays sequential below tuned threshold (< 18 qubits)",
                 !small_plan.use_parallel && small_plan.planned_at_utc.empty());
 
         if (qsim::is_openmp_enabled() && qsim::hardware_thread_count() >= 2) {
             const qsim::ParallelExecutionPlan big_auto =
-                qsim::resolve_parallel_plan(14, 8192, auto_opts);
-            t.check("Auto mode enables OpenMP for 14-qubit circuits",
+                qsim::resolve_parallel_plan(18, 131072, auto_opts);
+            t.check("Auto mode enables OpenMP at tuned threshold (18 qubits)",
                     big_auto.use_parallel && big_auto.threads_to_use >= 2);
         }
     }
