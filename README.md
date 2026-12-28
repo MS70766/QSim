@@ -1,5 +1,7 @@
 # qsim-omp
 
+[Source Code](https://github.com/MS70766/QSim) | [Releases & Tags](https://github.com/MS70766/QSim/tags) | [Author: MS70766](https://github.com/MS70766)
+
 `qsim-omp` is a zero-dependency C++17 state-vector quantum circuit simulator accelerated with OpenMP. It models exact complex amplitudes for `N`-qubit registers (`2^N` double-precision complex entries), supports single- and two-qubit unitary gates, performs reproducible CDF-based measurement sampling, and includes a warmup-aware strong-scaling benchmark harness with RFC 4180-safe CSV export.
 
 ## Key Capabilities
@@ -143,3 +145,4 @@ Measured on a 16-hardware-thread Windows host compiled with MSYS2 UCRT64 `g++ 16
 ## Repository
 
 Source repository: [MS70766/QSim on GitHub](https://github.com/MS70766/QSim) | Releases/Tags: [v1.0.0](https://github.com/MS70766/QSim/tags)
+
